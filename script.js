@@ -1825,7 +1825,10 @@ const AttentionPause = {
   awaySince: 0,
   lookingSince: 0,
   autoPaused: false,
+  resumeBlocked: false,
   autoAction: '',
+  autoPauseEventPending: false,
+  autoPauseEventTimer: null,
   button: null,
   calibrationSamples: [],
   gazeBaseline: null,
@@ -1845,9 +1848,22 @@ const AttentionPause = {
     });
     // A real play/pause action always wins over a pending automatic resume.
     Player.video.addEventListener('play', () => {
-      if (!this.autoAction) this.autoPaused = false;
+      if (!this.autoAction) {
+        this.autoPaused = false;
+        this.resumeBlocked = false;
+      }
     });
     Player.video.addEventListener('pause', () => {
+      // Media pause events are queued by browsers and can arrive after the
+      // pause() call has returned. Keep the automatic-pause marker until that
+      // event is consumed, otherwise it looks like a user pause and suppresses
+      // the automatic resume when gaze returns.
+      if (this.autoAction === 'pause' || this.autoPauseEventPending) {
+        this.autoPauseEventPending = false;
+        clearTimeout(this.autoPauseEventTimer);
+        this.autoPauseEventTimer = null;
+        return;
+      }
       if (!this.autoAction) this.autoPaused = false;
     });
     document.addEventListener('visibilitychange', () => {
@@ -2033,7 +2049,7 @@ const AttentionPause = {
     if (lookingAtScreen) {
       this.awaySince = 0;
       if (!this.lookingSince) this.lookingSince = now;
-      if (this.autoPaused && now - this.lookingSince >= this.RETURN_DELAY) this.resumeForAttention();
+      if (this.autoPaused && !this.resumeBlocked && now - this.lookingSince >= this.RETURN_DELAY) this.resumeForAttention();
     } else {
       this.lookingSince = 0;
       if (!this.awaySince) this.awaySince = now;
@@ -2058,20 +2074,35 @@ const AttentionPause = {
   },
 
   pauseForAttention() {
+    this.autoPaused = true;
     this.autoAction = 'pause';
+    this.autoPauseEventPending = true;
+    clearTimeout(this.autoPauseEventTimer);
+    this.autoPauseEventTimer = setTimeout(() => {
+      this.autoPauseEventPending = false;
+      this.autoPauseEventTimer = null;
+    }, 2000);
     Player.video.pause();
     this.autoAction = '';
-    this.autoPaused = true;
   },
 
   resumeForAttention() {
     this.autoAction = 'play';
     this.autoPaused = false;
+    this.resumeBlocked = false;
+    const blocked = (err) => {
+      console.warn('[attention pause] automatic resume was blocked', err);
+      if (!this.active || !Player.video.paused) return;
+      this.autoPaused = true;
+      this.resumeBlocked = true;
+      this.lookingSince = 0;
+      Toast.warn('Your browser blocked automatic playback. Tap Play to resume.', 5000, 'attention-pause');
+    };
     try {
       const result = Player.video.play();
-      result?.catch?.((err) => console.warn('[attention pause] automatic resume was blocked', err));
+      result?.catch?.(blocked);
     } catch (err) {
-      console.warn('[attention pause] automatic resume was blocked', err);
+      blocked(err);
     }
     setTimeout(() => { if (this.autoAction === 'play') this.autoAction = ''; }, 0);
   },
@@ -2083,6 +2114,7 @@ const AttentionPause = {
     this.timer = null;
     this.calibrationTimer = null;
     this.autoPaused = false;
+    this.resumeBlocked = false;
     this.releaseCamera();
     this.updateButton(false);
     Toast.show(message, 'info', 4200, 'attention-pause');
@@ -2091,8 +2123,11 @@ const AttentionPause = {
   releaseCamera() {
     clearTimeout(this.timer);
     clearTimeout(this.calibrationTimer);
+    clearTimeout(this.autoPauseEventTimer);
     this.timer = null;
     this.calibrationTimer = null;
+    this.autoPauseEventTimer = null;
+    this.autoPauseEventPending = false;
     if (this.stream) this.stream.getTracks().forEach((track) => track.stop());
     this.stream = null;
     if (this.cameraVideo) {
