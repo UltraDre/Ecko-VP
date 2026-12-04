@@ -132,6 +132,11 @@ check('movie search replaced the scan-site controls', $('#btnEmptySearch') !== n
   && $('#btnEmptyScan') === null && $('#btnScanSite') === null);
 check('buffering spinner is hidden on first run', $('#spinner').hidden === true);
 check('center play button is hidden until media is loaded', $('#bigPlay').hidden === true);
+check('attention pause is opt-in and off by default', $('#btnAttentionPause').getAttribute('aria-pressed') === 'false');
+$('#btnAttentionPause').click();
+await wait(0);
+check('unsupported face detection fails safely without enabling the camera feature',
+  $('#btnAttentionPause').getAttribute('aria-pressed') === 'false');
 check('controls start hidden so the first tap reveals them', $('#controlsBar').classList.contains('is-hidden'));
 
 console.log('\n— controls without media —');

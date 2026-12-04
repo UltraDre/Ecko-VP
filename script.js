@@ -1810,7 +1810,181 @@ const Player = {
 };
 
 /* =====================================================================
- * 07. MEDIA SESSION — OS-level media keys / notification controls
+ * 07. ATTENTION PAUSE — optional camera-based face-in-frame detection
+ * ===================================================================*/
+
+const AttentionPause = {
+  active: false,
+  starting: false,
+  stream: null,
+  cameraVideo: null,
+  detector: null,
+  timer: null,
+  noFaceSince: 0,
+  faceSince: 0,
+  autoPaused: false,
+  autoAction: '',
+  button: null,
+  AWAY_DELAY: 2000,
+  RETURN_DELAY: 500,
+  CHECK_INTERVAL: 300,
+
+  init() {
+    this.button = $('#btnAttentionPause');
+    if (!this.button) return; // allow an older cached app shell to finish upgrading
+    this.button.addEventListener('click', () => {
+      if (this.active) this.disable();
+      else this.enable();
+    });
+    // A real play/pause action always wins over a pending automatic resume.
+    Player.video.addEventListener('play', () => {
+      if (!this.autoAction) this.autoPaused = false;
+    });
+    Player.video.addEventListener('pause', () => {
+      if (!this.autoAction) this.autoPaused = false;
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && this.active) {
+        this.autoPaused = false;
+        if (!Player.video.paused) this.pauseForAttention();
+      }
+    });
+  },
+
+  async enable() {
+    if (this.active || this.starting) return;
+    // FaceDetector is still an experimental browser API. Don't ask for camera
+    // access in browsers where it cannot actually be used.
+    if (typeof window.FaceDetector !== 'function') {
+      Toast.warn('Attention pause needs a browser with the Face Detection API. This browser does not support it.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      Toast.warn('Camera access is unavailable. Open Ecko VP over HTTPS and check browser permissions.');
+      return;
+    }
+    this.starting = true;
+    this.button.disabled = true;
+    try {
+      this.detector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 1 });
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 } },
+      });
+      this.cameraVideo = document.createElement('video');
+      this.cameraVideo.muted = true;
+      this.cameraVideo.playsInline = true;
+      this.cameraVideo.setAttribute('aria-hidden', 'true');
+      this.cameraVideo.srcObject = this.stream;
+      await this.cameraVideo.play();
+      this.active = true;
+      this.noFaceSince = 0;
+      this.faceSince = 0;
+      this.button.setAttribute('aria-pressed', 'true');
+      this.button.setAttribute('aria-label', 'Disable attention pause');
+      this.button.title = 'Attention pause is on — pauses when your face leaves camera view';
+      Toast.show('Attention pause is on. Your camera stays on this device; face images are not saved or sent.', 'ok', 5000);
+      this.check();
+    } catch (err) {
+      this.releaseCamera();
+      this.updateButton(false);
+      console.warn('[attention pause] camera/detection setup failed', err);
+      const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
+      Toast.warn(denied
+        ? 'Camera permission was denied. Allow camera access in your browser to use attention pause.'
+        : 'Could not start attention pause. Check that your camera is available and try again.');
+    } finally {
+      this.starting = false;
+      if (this.button) this.button.disabled = false;
+    }
+  },
+
+  async check() {
+    if (!this.active) return;
+    try {
+      if (document.visibilityState === 'visible' && this.cameraVideo?.readyState >= 2) {
+        const faces = await this.detector.detect(this.cameraVideo);
+        const box = faces[0]?.boundingBox;
+        // Use a generous central field so normal posture shifts do not trigger
+        // a pause. This detects a face in view, not eye direction or true gaze.
+        const cx = box ? (box.x + box.width / 2) / this.cameraVideo.videoWidth : 0;
+        const cy = box ? (box.y + box.height / 2) / this.cameraVideo.videoHeight : 0;
+        const faceInView = !!box && cx >= 0.1 && cx <= 0.9 && cy >= 0.08 && cy <= 0.92;
+        const now = Date.now();
+        if (faceInView) {
+          this.noFaceSince = 0;
+          if (!this.faceSince) this.faceSince = now;
+          if (this.autoPaused && now - this.faceSince >= this.RETURN_DELAY) this.resumeForAttention();
+        } else {
+          this.faceSince = 0;
+          if (!this.noFaceSince) this.noFaceSince = now;
+          if (now - this.noFaceSince >= this.AWAY_DELAY && !Player.video.paused && (Player.current || Player.video.currentSrc)) {
+            this.pauseForAttention();
+          }
+        }
+      }
+    } catch (err) {
+      // A transient detector failure should not interrupt playback.
+      console.warn('[attention pause] face detection failed', err);
+    }
+    if (this.active) this.timer = setTimeout(() => this.check(), this.CHECK_INTERVAL);
+  },
+
+  pauseForAttention() {
+    this.autoAction = 'pause';
+    Player.video.pause();
+    this.autoAction = '';
+    this.autoPaused = true;
+  },
+
+  resumeForAttention() {
+    this.autoAction = 'play';
+    this.autoPaused = false;
+    try {
+      const result = Player.video.play();
+      result?.catch?.((err) => console.warn('[attention pause] automatic resume was blocked', err));
+    } catch (err) {
+      console.warn('[attention pause] automatic resume was blocked', err);
+    }
+    // Keep the action marker through the next task, when media play events fire.
+    setTimeout(() => { if (this.autoAction === 'play') this.autoAction = ''; }, 0);
+  },
+
+  disable() {
+    this.active = false;
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.autoPaused = false;
+    this.releaseCamera();
+    this.updateButton(false);
+    Toast.show('Attention pause turned off. Playback was not changed.', 'info');
+  },
+
+  releaseCamera() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    if (this.stream) this.stream.getTracks().forEach((track) => track.stop());
+    this.stream = null;
+    if (this.cameraVideo) {
+      this.cameraVideo.pause();
+      this.cameraVideo.srcObject = null;
+    }
+    this.cameraVideo = null;
+    this.detector = null;
+  },
+
+  updateButton(on) {
+    if (!this.button) return;
+    this.button.setAttribute('aria-pressed', String(on));
+    this.button.setAttribute('aria-label', on ? 'Disable attention pause' : 'Enable attention pause');
+    this.button.title = on
+      ? 'Attention pause is on — pauses when your face leaves camera view'
+      : 'Pause when your face leaves the camera view (camera permission required)';
+  },
+};
+
+/* =====================================================================
+ * 08. MEDIA SESSION — OS-level media keys / notification controls
  * ===================================================================*/
 
 const MediaSession = {
@@ -7608,6 +7782,7 @@ const App = {
     Theme.init();
 
     Player.init();
+    AttentionPause.init();
     Controls.init();
     VideoQuality.init();
     Menus.init();

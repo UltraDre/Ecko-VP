@@ -52,6 +52,7 @@ The legacy identifiers in the technical examples below are intentional.
 - **Lock the controls** with the lock icon on the left: it appears only while the full controls are
   visible, then hides the chrome and blocks touch playback gestures. While locked, a single tap reveals
   only the lock and another tap hides it; tap the lock itself to unlock and bring the controls back.
+- **Attention pause**: use the eye button to optionally pause when your face leaves the front-camera view and resume when you return. Camera access starts only after you enable it, and is stopped when you turn the feature off; frames are processed locally and never saved or sent by Ecko VP. This requires HTTPS (or localhost) and a browser implementing the experimental Face Detection API. It detects a face in view, not eye direction, so it is an approximation of looking at the screen rather than precise gaze tracking.
 - **Rotate the screen** with the ↻ button or <kbd>Shift</kbd>+<kbd>R</kbd>: switch between portrait
   and landscape with the video, controls and overlays together (supported mobile browsers).
 - Online progressive, HLS and DASH sources request ahead buffering to help reduce stalls. **Pausing does
