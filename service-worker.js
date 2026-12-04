@@ -23,7 +23,7 @@
 /* ---------------------------------------------------------------------
  * Configuration
  * ------------------------------------------------------------------ */
-const VERSION = '1.0.12';
+const VERSION = '1.0.13';
 // Keep offline downloads and their index across shell-only releases. Bump this
 // separately only when the stored media/index format becomes incompatible.
 const DATA_VERSION = '1.0.6';
@@ -297,8 +297,14 @@ async function serveStatic(request, url) {
   // Not cached yet: fetch and opportunistically store text/script/style assets.
   const response = await fetch(request);
   const type = response.headers.get('Content-Type') || '';
-  if (response.ok && /(javascript|css|json|image|font|text)/i.test(type) && !/text\/html/i.test(type)) {
-    cache.put(url.toString(), response.clone()).catch(() => { });
+  const visionAsset = url.pathname.includes('/vendor/mediapipe/');
+  if (response.ok && (visionAsset || (/(javascript|css|json|image|font|text)/i.test(type) && !/text\/html/i.test(type)))) {
+    // The face-mapping runtime/model is large, so it is cached only when the
+    // user opts in and loads it. That keeps normal first installs lightweight
+    // while making a successfully loaded model available offline thereafter.
+    const store = cache.put(url.toString(), response.clone());
+    if (visionAsset) await store;
+    else store.catch(() => { });
   }
   return response;
 }

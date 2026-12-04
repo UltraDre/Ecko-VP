@@ -108,7 +108,25 @@ const swHandlers = ['install', 'activate', 'fetch', 'message'].filter((h) => sw.
 if (swHandlers.length === 4) ok('service worker registers install/activate/fetch/message');
 else fail('service worker handlers: ' + swHandlers.join(', '));
 
-/* 9. Manifest sanity */
+/* 9. The lazy-loaded face-mapping runtime is locally bundled for offline PWA use. */
+const faceMeshAssets = [
+  'vendor/mediapipe/face_mesh.js',
+  'vendor/mediapipe/face_mesh.binarypb',
+  'vendor/mediapipe/face_mesh_solution_packed_assets.data',
+  'vendor/mediapipe/face_mesh_solution_packed_assets_loader.js',
+  'vendor/mediapipe/face_mesh_solution_simd_wasm_bin.js',
+  'vendor/mediapipe/face_mesh_solution_simd_wasm_bin.wasm',
+  'vendor/mediapipe/face_mesh_solution_wasm_bin.js',
+  'vendor/mediapipe/face_mesh_solution_wasm_bin.wasm',
+  'vendor/mediapipe/LICENSE',
+];
+const missingFaceMeshAssets = faceMeshAssets.filter((f) => !fs.existsSync(`${root}/${f}`));
+if (missingFaceMeshAssets.length) fail('face-mapping assets missing: ' + missingFaceMeshAssets.join(', '));
+else if (!js.includes("vendor/mediapipe/face_mesh.js") || !sw.includes("url.pathname.includes('/vendor/mediapipe/')")) {
+  fail('face-mapping runtime is not loaded locally and cached by the service worker');
+} else ok('local MediaPipe Face Mesh runtime and offline cache path are present');
+
+/* 10. Manifest sanity */
 const manifest = JSON.parse(fs.readFileSync(`${root}/manifest.json`, 'utf8'));
 if (manifest.name !== 'Ecko VP' || manifest.short_name !== 'Ecko VP') fail('PWA name must be Ecko VP');
 else ok('PWA name is Ecko VP');
@@ -126,7 +144,7 @@ const missingIconsFiles = iconFiles.filter((f) => !fs.existsSync(`${root}/${f}`)
 if (missingIconsFiles.length) fail('manifest icons missing on disk: ' + missingIconsFiles.join(', '));
 else ok('manifest complete, icons present');
 
-/* 10. Files referenced by index.html must exist */
+/* 11. Files referenced by index.html must exist */
 const srcs = [...html.matchAll(/(?:src|href)="((?!https?:|#|data:)[^"]+)"/g)].map((m) => m[1]);
 const missingFiles = [...new Set(srcs)].filter((s) => !fs.existsSync(`${root}/${s}`));
 if (missingFiles.length) fail('missing local files: ' + missingFiles.join(', '));

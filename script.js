@@ -1818,16 +1818,23 @@ const AttentionPause = {
   starting: false,
   stream: null,
   cameraVideo: null,
-  detector: null,
+  faceMesh: null,
   timer: null,
-  noFaceSince: 0,
-  faceSince: 0,
+  calibrationTimer: null,
+  frameBusy: false,
+  awaySince: 0,
+  lookingSince: 0,
   autoPaused: false,
   autoAction: '',
   button: null,
-  AWAY_DELAY: 2000,
-  RETURN_DELAY: 500,
-  CHECK_INTERVAL: 300,
+  calibrationSamples: [],
+  gazeBaseline: null,
+  AWAY_DELAY: 1800,
+  RETURN_DELAY: 600,
+  CHECK_INTERVAL: 250,
+  CALIBRATION_FRAMES: 8,
+  CALIBRATION_TIMEOUT: 15000,
+  GAZE_LIMITS: [0.19, 0.24, 0.22, 0.14],
 
   init() {
     this.button = $('#btnAttentionPause');
@@ -1846,86 +1853,206 @@ const AttentionPause = {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden' && this.active) {
         this.autoPaused = false;
-        if (!Player.video.paused) this.pauseForAttention();
+        if (!Player.video.paused && (Player.current || Player.video.currentSrc)) this.pauseForAttention();
       }
     });
   },
 
   async enable() {
     if (this.active || this.starting) return;
-    // FaceDetector is still an experimental browser API. Don't ask for camera
-    // access in browsers where it cannot actually be used.
-    if (typeof window.FaceDetector !== 'function') {
-      Toast.warn('Attention pause needs a browser with the Face Detection API. This browser does not support it.');
-      return;
-    }
     if (!navigator.mediaDevices?.getUserMedia) {
       Toast.warn('Camera access is unavailable. Open Ecko VP over HTTPS and check browser permissions.');
       return;
     }
+
     this.starting = true;
     this.button.disabled = true;
+    Toast.show('Requesting camera access…', 'info', 5000, 'attention-pause');
     try {
-      this.detector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 1 });
+      // The prompt is only made after the user explicitly activates this button.
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 } },
+        video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 12, max: 15 } },
       });
+      this.stream.getTracks().forEach((track) => {
+        track.addEventListener('ended', () => {
+          if (this.active) this.disable({ message: 'Camera stopped. Attention pause has been turned off.' });
+        }, { once: true });
+      });
+
       this.cameraVideo = document.createElement('video');
       this.cameraVideo.muted = true;
       this.cameraVideo.playsInline = true;
+      this.cameraVideo.autoplay = true;
       this.cameraVideo.setAttribute('aria-hidden', 'true');
+      Object.assign(this.cameraVideo.style, {
+        position: 'fixed', width: '2px', height: '2px', opacity: '0',
+        left: '-10px', bottom: '0', pointerEvents: 'none',
+      });
       this.cameraVideo.srcObject = this.stream;
+      document.body.append(this.cameraVideo);
       await this.cameraVideo.play();
+      await this.waitForCameraFrame();
+
+      Toast.show('Loading on-device face mapping. Look at the screen briefly to calibrate; assets are cached for offline use.', 'info', 12000, 'attention-pause');
+      await this.loadFaceMesh();
       this.active = true;
-      this.noFaceSince = 0;
-      this.faceSince = 0;
-      this.button.setAttribute('aria-pressed', 'true');
-      this.button.setAttribute('aria-label', 'Disable attention pause');
-      this.button.title = 'Attention pause is on — pauses when your face leaves camera view';
-      Toast.show('Attention pause is on. Your camera stays on this device; face images are not saved or sent.', 'ok', 5000);
+      this.awaySince = 0;
+      this.lookingSince = 0;
+      this.frameBusy = false;
+      this.calibrationSamples = [];
+      this.gazeBaseline = null;
+      this.autoPaused = false;
+      this.updateButton(true);
+      this.button.title = 'Calibrating gaze — look at the screen for a moment';
+      Toast.show('Keep looking at the screen while attention pause calibrates.', 'info', 5000, 'attention-pause');
+      this.calibrationTimer = setTimeout(() => {
+        if (this.active && !this.gazeBaseline) {
+          this.disable({ message: 'Could not calibrate. Face the camera, ensure good lighting, then try again.' });
+        }
+      }, this.CALIBRATION_TIMEOUT);
       this.check();
     } catch (err) {
       this.releaseCamera();
       this.updateButton(false);
-      console.warn('[attention pause] camera/detection setup failed', err);
+      console.warn('[attention pause] camera/face-mapping setup failed', err);
       const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
       Toast.warn(denied
         ? 'Camera permission was denied. Allow camera access in your browser to use attention pause.'
-        : 'Could not start attention pause. Check that your camera is available and try again.');
+        : 'Could not start on-device face mapping. Check your camera and connection, then try again.',
+      5000, 'attention-pause');
     } finally {
       this.starting = false;
       if (this.button) this.button.disabled = false;
     }
   },
 
+  async waitForCameraFrame() {
+    if (this.cameraVideo.readyState >= 2) return;
+    await new Promise((resolve, reject) => {
+      const done = () => { clearTimeout(timeout); this.cameraVideo.removeEventListener('loadeddata', done); resolve(); };
+      const timeout = setTimeout(() => {
+        this.cameraVideo?.removeEventListener('loadeddata', done);
+        reject(new Error('Camera did not provide a video frame'));
+      }, 8000);
+      this.cameraVideo.addEventListener('loadeddata', done, { once: true });
+    });
+  },
+
+  async loadFaceMesh() {
+    const getConstructor = () => typeof window.FaceMesh === 'function' ? window.FaceMesh : window.FaceMesh?.FaceMesh;
+    if (!getConstructor()) {
+      const src = new URL('vendor/mediapipe/face_mesh.js', location.href).toString();
+      const loaded = await StreamEngine._loadScript(src, 30000);
+      if (!loaded || !getConstructor()) throw new Error('MediaPipe Face Mesh runtime did not load');
+    }
+    const FaceMeshConstructor = getConstructor();
+    this.faceMesh = new FaceMeshConstructor({
+      locateFile: (file) => new URL(`vendor/mediapipe/${file}`, location.href).toString(),
+    });
+    this.faceMesh.setOptions({
+      maxNumFaces: 1,
+      refineLandmarks: true, // includes the iris landmarks used for rough gaze direction
+      selfieMode: false,
+      minDetectionConfidence: 0.55,
+      minTrackingConfidence: 0.55,
+    });
+    this.faceMesh.onResults((result) => this.onFaceResults(result.multiFaceLandmarks?.[0] || null));
+    await this.faceMesh.initialize();
+  },
+
+  /** Extract eye-iris position plus coarse head direction from the 478-point mesh. */
+  gazeFeatures(points) {
+    if (!points || points.length < 478) return null;
+    const mean = (indices) => {
+      const subset = indices.map((i) => points[i]).filter(Boolean);
+      if (!subset.length) return null;
+      return subset.reduce((a, p) => ({ x: a.x + p.x / subset.length, y: a.y + p.y / subset.length }), { x: 0, y: 0 });
+    };
+    const normalizedPosition = (point, edgeA, edgeB, axis) => {
+      const lo = Math.min(edgeA[axis], edgeB[axis]);
+      const span = Math.abs(edgeA[axis] - edgeB[axis]);
+      return span > 0.002 ? (point[axis] - lo) / span : null;
+    };
+
+    const irisA = mean([468, 469, 470, 471, 472]);
+    const irisB = mean([473, 474, 475, 476, 477]);
+    const eyeACorners = [points[33], points[133]];
+    const eyeBCorners = [points[362], points[263]];
+    const eyeATopBottom = [points[159], points[145]];
+    const eyeBTopBottom = [points[386], points[374]];
+    if (!irisA || !irisB || [...eyeACorners, ...eyeBCorners, ...eyeATopBottom, ...eyeBTopBottom, points[1], points[152]].some((p) => !p)) return null;
+
+    const gazeParts = [
+      normalizedPosition(irisA, ...eyeACorners, 'x'),
+      normalizedPosition(irisB, ...eyeBCorners, 'x'),
+      normalizedPosition(irisA, ...eyeATopBottom, 'y'),
+      normalizedPosition(irisB, ...eyeBTopBottom, 'y'),
+    ];
+    if (!gazeParts.every(Number.isFinite)) return null;
+    const gazeX = (gazeParts[0] + gazeParts[1]) / 2;
+    const gazeY = (gazeParts[2] + gazeParts[3]) / 2;
+    const eyeCenterX = (eyeACorners[0].x + eyeACorners[1].x + eyeBCorners[0].x + eyeBCorners[1].x) / 4;
+    const eyeCenterY = (eyeACorners[0].y + eyeACorners[1].y + eyeBCorners[0].y + eyeBCorners[1].y) / 4;
+    const eyeWidth = (Math.abs(eyeACorners[0].x - eyeACorners[1].x) + Math.abs(eyeBCorners[0].x - eyeBCorners[1].x)) / 2;
+    const faceHeight = Math.abs(points[152].y - eyeCenterY);
+    if (![gazeX, gazeY, eyeWidth, faceHeight].every(Number.isFinite) || eyeWidth < 0.005 || faceHeight < 0.01) return null;
+
+    // Nose displacement relative to the eyes helps catch a head turn even if
+    // the eyes compensate by looking back toward the camera.
+    return [gazeX, gazeY, (points[1].x - eyeCenterX) / eyeWidth, (points[1].y - eyeCenterY) / faceHeight];
+  },
+
+  onFaceResults(points) {
+    if (!this.active) return;
+    const now = Date.now();
+    const features = this.gazeFeatures(points);
+    if (!features) {
+      this.lookingSince = 0;
+      if (!this.awaySince) this.awaySince = now;
+      if (this.gazeBaseline && now - this.awaySince >= this.AWAY_DELAY && !Player.video.paused && (Player.current || Player.video.currentSrc)) {
+        this.pauseForAttention();
+      }
+      return;
+    }
+
+    this.awaySince = 0;
+    if (!this.gazeBaseline) {
+      this.calibrationSamples.push(features);
+      if (this.calibrationSamples.length >= this.CALIBRATION_FRAMES) {
+        this.gazeBaseline = features.map((_, i) => this.calibrationSamples.reduce((sum, sample) => sum + sample[i], 0) / this.calibrationSamples.length);
+        clearTimeout(this.calibrationTimer);
+        this.calibrationTimer = null;
+        this.button.title = 'Attention pause is on — pauses when gaze leaves the calibrated screen direction';
+        Toast.ok('Attention pause is ready. It will pause when you look away and resume when you look back.', 4000, 'attention-pause');
+      }
+      return;
+    }
+
+    const lookingAtScreen = features.every((value, i) => Math.abs(value - this.gazeBaseline[i]) <= this.GAZE_LIMITS[i]);
+    if (lookingAtScreen) {
+      this.awaySince = 0;
+      if (!this.lookingSince) this.lookingSince = now;
+      if (this.autoPaused && now - this.lookingSince >= this.RETURN_DELAY) this.resumeForAttention();
+    } else {
+      this.lookingSince = 0;
+      if (!this.awaySince) this.awaySince = now;
+      if (now - this.awaySince >= this.AWAY_DELAY && !Player.video.paused && (Player.current || Player.video.currentSrc)) {
+        this.pauseForAttention();
+      }
+    }
+  },
+
   async check() {
     if (!this.active) return;
     try {
-      if (document.visibilityState === 'visible' && this.cameraVideo?.readyState >= 2) {
-        const faces = await this.detector.detect(this.cameraVideo);
-        const box = faces[0]?.boundingBox;
-        // Use a generous central field so normal posture shifts do not trigger
-        // a pause. This detects a face in view, not eye direction or true gaze.
-        const cx = box ? (box.x + box.width / 2) / this.cameraVideo.videoWidth : 0;
-        const cy = box ? (box.y + box.height / 2) / this.cameraVideo.videoHeight : 0;
-        const faceInView = !!box && cx >= 0.1 && cx <= 0.9 && cy >= 0.08 && cy <= 0.92;
-        const now = Date.now();
-        if (faceInView) {
-          this.noFaceSince = 0;
-          if (!this.faceSince) this.faceSince = now;
-          if (this.autoPaused && now - this.faceSince >= this.RETURN_DELAY) this.resumeForAttention();
-        } else {
-          this.faceSince = 0;
-          if (!this.noFaceSince) this.noFaceSince = now;
-          if (now - this.noFaceSince >= this.AWAY_DELAY && !Player.video.paused && (Player.current || Player.video.currentSrc)) {
-            this.pauseForAttention();
-          }
-        }
+      if (!this.frameBusy && document.visibilityState === 'visible' && this.cameraVideo?.readyState >= 2) {
+        this.frameBusy = true;
+        try { await this.faceMesh.send({ image: this.cameraVideo }); }
+        finally { this.frameBusy = false; }
       }
     } catch (err) {
-      // A transient detector failure should not interrupt playback.
-      console.warn('[attention pause] face detection failed', err);
+      console.warn('[attention pause] face mapping frame failed', err);
     }
     if (this.active) this.timer = setTimeout(() => this.check(), this.CHECK_INTERVAL);
   },
@@ -1946,31 +2073,44 @@ const AttentionPause = {
     } catch (err) {
       console.warn('[attention pause] automatic resume was blocked', err);
     }
-    // Keep the action marker through the next task, when media play events fire.
     setTimeout(() => { if (this.autoAction === 'play') this.autoAction = ''; }, 0);
   },
 
-  disable() {
+  disable({ message = 'Attention pause turned off. Playback was not changed.' } = {}) {
     this.active = false;
     clearTimeout(this.timer);
+    clearTimeout(this.calibrationTimer);
     this.timer = null;
+    this.calibrationTimer = null;
     this.autoPaused = false;
     this.releaseCamera();
     this.updateButton(false);
-    Toast.show('Attention pause turned off. Playback was not changed.', 'info');
+    Toast.show(message, 'info', 4200, 'attention-pause');
   },
 
   releaseCamera() {
     clearTimeout(this.timer);
+    clearTimeout(this.calibrationTimer);
     this.timer = null;
+    this.calibrationTimer = null;
     if (this.stream) this.stream.getTracks().forEach((track) => track.stop());
     this.stream = null;
     if (this.cameraVideo) {
-      this.cameraVideo.pause();
+      try { this.cameraVideo.pause(); } catch { /* ignore detached media errors */ }
       this.cameraVideo.srcObject = null;
+      this.cameraVideo.remove();
     }
     this.cameraVideo = null;
-    this.detector = null;
+    if (this.faceMesh) {
+      try { Promise.resolve(this.faceMesh.close()).catch((err) => console.warn('[attention pause] model cleanup failed', err)); }
+      catch (err) { console.warn('[attention pause] model cleanup failed', err); }
+    }
+    this.faceMesh = null;
+    this.calibrationSamples = [];
+    this.gazeBaseline = null;
+    this.awaySince = 0;
+    this.lookingSince = 0;
+    this.frameBusy = false;
   },
 
   updateButton(on) {
@@ -1978,8 +2118,8 @@ const AttentionPause = {
     this.button.setAttribute('aria-pressed', String(on));
     this.button.setAttribute('aria-label', on ? 'Disable attention pause' : 'Enable attention pause');
     this.button.title = on
-      ? 'Attention pause is on — pauses when your face leaves camera view'
-      : 'Pause when your face leaves the camera view (camera permission required)';
+      ? 'Calibrating gaze — look at the screen for a moment'
+      : 'Pause when face mapping detects that you look away (camera permission required)';
   },
 };
 

@@ -105,7 +105,7 @@ window.navigator.serviceWorker = undefined; // exercise the "no service worker" 
 
 /* ---------- run the module ---------- */
 const script = fs.readFileSync(path.join(ROOT, 'script.js'), 'utf8');
-window.eval(script);
+window.eval(`${script}\nwindow.__attentionTest = { AttentionPause, Player };`);
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const $ = (s) => document.querySelector(s);
@@ -135,8 +135,39 @@ check('center play button is hidden until media is loaded', $('#bigPlay').hidden
 check('attention pause is opt-in and off by default', $('#btnAttentionPause').getAttribute('aria-pressed') === 'false');
 $('#btnAttentionPause').click();
 await wait(0);
-check('unsupported face detection fails safely without enabling the camera feature',
+check('missing camera access fails safely without enabling attention pause',
   $('#btnAttentionPause').getAttribute('aria-pressed') === 'false');
+
+// Exercise the gaze-calibrated state machine with synthetic Face Mesh landmarks.
+const attention = window.__attentionTest.AttentionPause;
+const attentionPlayer = window.__attentionTest.Player;
+const makeFace = (irisShift = 0) => {
+  const points = Array.from({ length: 478 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
+  points[33] = { x: 0.35, y: 0.4 }; points[133] = { x: 0.45, y: 0.4 };
+  points[362] = { x: 0.55, y: 0.4 }; points[263] = { x: 0.65, y: 0.4 };
+  points[159] = { x: 0.4, y: 0.38 }; points[145] = { x: 0.4, y: 0.42 };
+  points[386] = { x: 0.6, y: 0.38 }; points[374] = { x: 0.6, y: 0.42 };
+  points[1] = { x: 0.5, y: 0.5 }; points[152] = { x: 0.5, y: 0.75 };
+  for (let i = 468; i <= 472; i++) points[i] = { x: 0.4 + irisShift, y: 0.4 };
+  for (let i = 473; i <= 477; i++) points[i] = { x: 0.6 + irisShift, y: 0.4 };
+  return points;
+};
+attention.active = true;
+attention.AWAY_DELAY = 0;
+attention.RETURN_DELAY = 0;
+for (let i = 0; i < attention.CALIBRATION_FRAMES; i++) attention.onFaceResults(makeFace());
+check('face mapping calibrates from iris and head landmarks', attention.gazeBaseline?.length === 4);
+attentionPlayer.current = { title: 'Gaze test' };
+attentionPlayer.video.play();
+attention.onFaceResults(makeFace(0.04));
+check('looking away from the calibrated gaze pauses playback', attentionPlayer.video.paused === true && attention.autoPaused);
+attention.onFaceResults(makeFace());
+check('looking back toward the calibrated gaze resumes playback', attentionPlayer.video.paused === false && !attention.autoPaused);
+attention.disable();
+attentionPlayer.current = null;
+attentionPlayer.video.pause();
+attention.AWAY_DELAY = 1800;
+attention.RETURN_DELAY = 600;
 check('controls start hidden so the first tap reveals them', $('#controlsBar').classList.contains('is-hidden'));
 
 console.log('\n— controls without media —');

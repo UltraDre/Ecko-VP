@@ -122,6 +122,9 @@ const network = async (input, init = {}) => {
   if (url.endsWith('/app/') || url.endsWith('index.html')) return new Response('<!doctype html><h1>app</h1>', { headers: { 'Content-Type': 'text/html' } });
   if (url.endsWith('styles.css')) return new Response('body{}', { headers: { 'Content-Type': 'text/css' } });
   if (url.endsWith('script.js')) return new Response('//app', { headers: { 'Content-Type': 'text/javascript' } });
+  if (url.includes('/vendor/mediapipe/')) {
+    return new Response(bytes(32, 7), { headers: { 'Content-Type': url.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream' } });
+  }
   if (url.endsWith('.png') || url.endsWith('manifest.json')) return new Response('x', { headers: { 'Content-Type': 'application/json' } });
   if (url.endsWith('master.m3u8')) return new Response(HLS_MASTER, { headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } });
   if (url.endsWith('low/index.m3u8')) return new Response(HLS_MEDIA(5), { headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } });
@@ -256,6 +259,13 @@ check('shell update preserves existing offline media and index caches',
 console.log('\n— app shell —');
 const shellRes = await fetchEvent(SCOPED, { mode: 'navigate' });
 check('offline navigation returns the cached shell', shellRes && /<h1>app<\/h1>/.test(await shellRes.text()));
+
+console.log('\n— lazy on-device vision assets —');
+const visionUrl = new URL('vendor/mediapipe/face_mesh_solution_wasm_bin.wasm', SCOPED).toString();
+const visionResponse = await fetchEvent(visionUrl);
+const cachedVision = await (await sandbox.caches.open(shellCacheName)).match(visionUrl);
+check('the MediaPipe WASM is served on opt-in and cached despite its binary MIME type',
+  visionResponse?.status === 200 && !!cachedVision && (await cachedVision.arrayBuffer()).byteLength === 32);
 
 console.log('\n— URL analysis —');
 const a1 = await message({ type: 'analyze', url: 'https://cdn.test/hls/master.m3u8', kind: 'hls' });
