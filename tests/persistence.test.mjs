@@ -458,7 +458,8 @@ console.log('\n— an older page with the new script —');
     .replace(/<dialog class="dialog resume-dialog"[\s\S]*?<\/dialog>/, '')
     .replace(/<input[^>]*id="reconnectInput"[^>]*>/, '')
     .replace(/<p[^>]*id="playlistReconnectHint"[^>]*><\/p>/, '')
-    .replace(/<button[^>]*id="btnRotate"[\s\S]*?<\/button>/, '');
+    .replace(/<button[^>]*id="btnRotate"[\s\S]*?<\/button>/, '')
+    .replace(/<button[^>]*id="btnAttentionPause"[\s\S]*?<\/button>/, '');
   const { window, $, errors } = boot(previousSession, oldPage);
   await wait(400);
   check('the playlist still renders without the new elements',
