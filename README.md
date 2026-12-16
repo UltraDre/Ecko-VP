@@ -188,6 +188,20 @@ Then open <http://localhost:8080>.
 
 ---
 
+## Android APK (Android 12+)
+
+The native Android shell bundles the current web app and supports Android 12 / API 31 and newer. Its UI is packaged locally, so it opens without a network connection; streaming, catalogue and subtitle searches still need internet unless the requested media is already saved offline. Local media is selected through Android's document picker.
+
+When built, the installable APK is written to `artifacts/Ecko-VP-Android.apk`. To rebuild it, install a JDK plus Android SDK Platform 35 and Build Tools, set `ANDROID_SDK_ROOT`, then run:
+
+```bash
+./android/build-apk.sh
+```
+
+The script copies the web app into the APK at build time. Build requirements and signing-key notes are in [`android/README.md`](android/README.md). The APK is locally signed for sideloading; publishing it through an app store requires a release signing key.
+
+---
+
 ## Project structure
 
 ```
@@ -201,6 +215,7 @@ MP/
 ├── vendor/
 │   ├── hls.min.js      # hls.js 1.7.3 (local copy so HLS works offline)
 │   └── dash.all.min.js # dash.js 5.2.1 (local copy so DASH works offline)
+├── android/            # Android 12+ WebView shell and standalone APK build script
 ├── tests/              # optional Node harnesses (not needed to run the app)
 │   ├── static-checks.mjs
 │   ├── service-worker.test.mjs
