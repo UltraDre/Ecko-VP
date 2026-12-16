@@ -2,6 +2,13 @@
 node_modules/
 package-lock.json
 
+# Android APK build output and generated app assets / signing key
+android/build/
+android/*.keystore
+android/app/src/main/assets/public/
+artifacts/*.apk
+artifacts/*.idsig
+
 # OS / editor noise
 .DS_Store
 Thumbs.db
